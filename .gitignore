@@ -1,0 +1,6 @@
+# Build output
+*.exe
+/pressure
+
+# Local Claude Code settings
+.claude/settings.local.json

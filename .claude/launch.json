@@ -1,0 +1,6 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    { "name": "pressure", "runtimeExecutable": "go", "runtimeArgs": ["run", "."], "port": 8080 }
+  ]
+}

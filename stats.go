@@ -1,0 +1,152 @@
+package main
+
+import (
+	"math"
+	"sort"
+	"time"
+)
+
+// DayRange is the high and low pressure for one local calendar day.
+type DayRange struct {
+	Date  string  `json:"date"` // YYYY-MM-DD
+	High  float64 `json:"high"`
+	Low   float64 `json:"low"`
+	Hours int     `json:"hours"`
+}
+
+// dailyRanges groups readings by local calendar day. Days with fewer than
+// minHours readings are dropped so partial days don't skew the statistics.
+func dailyRanges(rs []Reading, minHours int) []DayRange {
+	byDay := map[string]*DayRange{}
+	for _, r := range rs {
+		d := r.Time.Format("2006-01-02")
+		dr, ok := byDay[d]
+		if !ok {
+			dr = &DayRange{Date: d, High: math.Inf(-1), Low: math.Inf(1)}
+			byDay[d] = dr
+		}
+		dr.High = math.Max(dr.High, r.HPa)
+		dr.Low = math.Min(dr.Low, r.HPa)
+		dr.Hours++
+	}
+	out := make([]DayRange, 0, len(byDay))
+	for _, dr := range byDay {
+		if dr.Hours >= minHours {
+			out = append(out, *dr)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Date < out[j].Date })
+	return out
+}
+
+// percentile returns the p-th percentile (0-100) of vals using linear
+// interpolation between closest ranks. It returns NaN for empty input.
+func percentile(vals []float64, p float64) float64 {
+	if len(vals) == 0 {
+		return math.NaN()
+	}
+	s := append([]float64(nil), vals...)
+	sort.Float64s(s)
+	if p <= 0 {
+		return s[0]
+	}
+	if p >= 100 {
+		return s[len(s)-1]
+	}
+	rank := p / 100 * float64(len(s)-1)
+	lo := int(math.Floor(rank))
+	frac := rank - float64(lo)
+	if lo+1 >= len(s) {
+		return s[lo]
+	}
+	return s[lo] + frac*(s[lo+1]-s[lo])
+}
+
+// Thresholds are the historical percentile lines drawn on the chart.
+type Thresholds struct {
+	HighP90 float64 `json:"highP90"` // 90th percentile of daily highs: only 10% of days peak above this
+	LowP10  float64 `json:"lowP10"`  // 10th percentile of daily lows: only 10% of days bottom out below this
+	Days    int     `json:"days"`
+	From    string  `json:"from"`
+	To      string  `json:"to"`
+
+	// 24-hour change percentiles, over every hourly reading in the history.
+	RiseP90 float64 `json:"riseP90"` // only 10% of 24-hour changes rise more than this
+	FallP10 float64 `json:"fallP10"` // only 10% of 24-hour changes fall more than this (negative)
+	Changes int     `json:"changes"` // number of 24-hour changes the percentiles are based on
+}
+
+// Change is the difference between a reading and the one 24 hours earlier.
+type Change struct {
+	Time  time.Time
+	Delta float64 // hPa; positive = rising
+}
+
+// changes24 returns, for each reading that has a reading exactly 24 hours
+// earlier, the change in pressure over those 24 hours.
+func changes24(rs []Reading) []Change {
+	byTime := make(map[int64]float64, len(rs))
+	for _, r := range rs {
+		byTime[r.Time.Unix()] = r.HPa
+	}
+	out := make([]Change, 0, len(rs))
+	for _, r := range rs {
+		if prev, ok := byTime[r.Time.Add(-24*time.Hour).Unix()]; ok {
+			out = append(out, Change{Time: r.Time, Delta: r.HPa - prev})
+		}
+	}
+	return out
+}
+
+func computeThresholds(days []DayRange, changes []Change) Thresholds {
+	highs := make([]float64, len(days))
+	lows := make([]float64, len(days))
+	for i, d := range days {
+		highs[i] = d.High
+		lows[i] = d.Low
+	}
+	t := Thresholds{
+		HighP90: percentile(highs, 90),
+		LowP10:  percentile(lows, 10),
+		Days:    len(days),
+	}
+	deltas := make([]float64, len(changes))
+	for i, c := range changes {
+		deltas[i] = c.Delta
+	}
+	t.RiseP90 = percentile(deltas, 90)
+	t.FallP10 = percentile(deltas, 10)
+	t.Changes = len(deltas)
+	if len(days) > 0 {
+		t.From = days[0].Date
+		t.To = days[len(days)-1].Date
+	}
+	return t
+}
+
+// trend compares the latest reading with the one ~3 hours earlier, the
+// standard window meteorologists use for pressure tendency.
+func trend(rs []Reading) (change float64, label string) {
+	if len(rs) < 2 {
+		return 0, "unknown"
+	}
+	last := rs[len(rs)-1]
+	target := last.Time.Add(-3 * time.Hour)
+	prev := rs[0]
+	for _, r := range rs {
+		if r.Time.After(target) {
+			break
+		}
+		prev = r
+	}
+	change = last.HPa - prev.HPa
+	switch {
+	case change >= 1:
+		label = "rising"
+	case change <= -1:
+		label = "falling"
+	default:
+		label = "steady"
+	}
+	return change, label
+}

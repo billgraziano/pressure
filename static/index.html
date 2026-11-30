@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Barometric Pressure</title>
+<meta name="theme-color" content="#0f172a">
+<style>
+  :root {
+    --bg: #f8fafc; --card: #ffffff; --text: #0f172a; --muted: #64748b; --border: #e2e8f0;
+    --line: #2563eb; --high: #dc2626; --low: #7c3aed; --grid: rgba(100,116,139,.15);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0b1120; --card: #111827; --text: #e5e7eb; --muted: #94a3b8; --border: #1f2937;
+      --line: #60a5fa; --high: #f87171; --low: #a78bfa; --grid: rgba(148,163,184,.15);
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 960px; margin: 0 auto; padding: 16px; }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; }
+  h1 { font-size: 1.35rem; margin: 0; }
+  .sub { color: var(--muted); font-size: .9rem; }
+  .units button { border: 1px solid var(--border); background: var(--card); color: var(--text);
+    padding: 4px 12px; font: inherit; font-size: .85rem; cursor: pointer; }
+  .units button:first-child { border-radius: 6px 0 0 6px; }
+  .units button:last-child { border-radius: 0 6px 6px 0; border-left: 0; }
+  .units button[aria-pressed="true"] { background: var(--line); border-color: var(--line); color: #fff; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin: 16px 0; }
+  .tile { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+  .tile .k { color: var(--muted); font-size: .8rem; text-transform: uppercase; letter-spacing: .04em; }
+  .tile .v { font-size: 1.6rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .tile .n { color: var(--muted); font-size: .85rem; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px; margin-bottom: 16px; }
+  .chart { position: relative; height: 360px; }
+  @media (max-width: 600px) { .chart { height: 280px; } .tile .v { font-size: 1.3rem; } }
+  h2 { font-size: 1rem; margin: 0 0 8px; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { padding: 6px 8px; text-align: right; border-bottom: 1px solid var(--border); }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--muted); font-weight: 500; font-size: .85rem; }
+  .hi { color: var(--high); font-weight: 600; }
+  .lo { color: var(--low); font-weight: 600; }
+  footer { color: var(--muted); font-size: .8rem; }
+  #status { color: var(--muted); padding: 40px 0; text-align: center; }
+  a { color: var(--line); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>Barometric Pressure</h1>
+      <div class="sub" id="place">Kansas City, MO 64112</div>
+    </div>
+    <div class="units" role="group" aria-label="Units">
+      <button type="button" data-u="mbar" aria-pressed="true">mbar</button><button type="button" data-u="inHg" aria-pressed="false">inHg</button>
+    </div>
+  </header>
+
+  <div id="status">Loading…</div>
+
+  <div id="content" hidden>
+    <section class="tiles">
+      <div class="tile"><div class="k">Now</div><div class="v" id="now"></div><div class="n" id="nowAt"></div></div>
+      <div class="tile"><div class="k">3-hour trend</div><div class="v" id="trend"></div><div class="n" id="trendN"></div></div>
+      <div class="tile"><div class="k">90th pct high</div><div class="v hi" id="p90"></div><div class="n">daily highs</div></div>
+      <div class="tile"><div class="k">10th pct low</div><div class="v lo" id="p10"></div><div class="n">daily lows</div></div>
+      <div class="tile"><div class="k">24-hour change</div><div class="v" id="c24"></div><div class="n" id="c24N"></div></div>
+      <div class="tile"><div class="k">90th pct 24h rise</div><div class="v hi" id="rise90"></div><div class="n">24-hour changes</div></div>
+      <div class="tile"><div class="k">10th pct 24h fall</div><div class="v lo" id="fall10"></div><div class="n">24-hour changes</div></div>
+    </section>
+
+    <section class="card">
+      <h2>Last 7 days</h2>
+      <div class="chart"><canvas id="chart" aria-label="Hourly pressure for the last 7 days"></canvas></div>
+    </section>
+
+    <section class="card">
+      <h2>24-hour change</h2>
+      <div class="chart"><canvas id="chartChange" aria-label="Change in pressure from 24 hours earlier, hourly for the last 7 days"></canvas></div>
+    </section>
+
+    <section class="card">
+      <h2>Daily high / low</h2>
+      <table>
+        <thead><tr><th>Day</th><th>High</th><th>Low</th><th>Range</th><th>24h change</th></tr></thead>
+        <tbody id="days"></tbody>
+      </table>
+    </section>
+
+    <footer>
+      <p id="basis"></p>
+      <p>Sea-level pressure from <a href="https://open-meteo.com/" rel="noopener">Open-Meteo</a>. Recent data refreshes hourly; historical percentiles refresh daily. <span id="updated"></span></p>
+    </footer>
+  </div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script>
+(() => {
+  const HPA_TO_INHG = 0.0295299830714;
+  // Data arrives in hPa, which is numerically identical to millibars.
+  let unit = 'mbar';
+  try { if (localStorage.getItem('unit') === 'inHg') unit = 'inHg'; } catch (e) {}
+  let data = null;
+  const charts = {};
+
+  const conv = v => unit === 'inHg' ? v * HPA_TO_INHG : v;
+  const fmt = v => unit === 'inHg' ? conv(v).toFixed(2) : conv(v).toFixed(1);
+  const fmtS = v => (v > 0 ? '+' : v < 0 ? '−' : '±') + fmt(Math.abs(v));
+  const fmtU = v => `${fmt(v)} ${unit}`;
+  const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  const parse = s => { const [d, t] = s.split('T'); const [y, m, dd] = d.split('-').map(Number); const [h, mi] = (t || '0:0').split(':').map(Number); return new Date(y, m - 1, dd, h, mi); };
+  const dayName = s => parse(s).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+  const timeName = s => parse(s).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const $ = id => document.getElementById(id);
+
+  function render() {
+    if (!data) return;
+    const th = data.thresholds;
+    $('place').textContent = data.place;
+    $('now').textContent = fmtU(data.current.p);
+    $('nowAt').textContent = `${dayName(data.current.t)} ${timeName(data.current.t)}`;
+    const arrow = { rising: '↑', falling: '↓', steady: '→' }[data.trendLabel] || '';
+    $('trend').textContent = `${arrow} ${data.trendLabel}`;
+    $('trendN').textContent = `${data.trend3h >= 0 ? '+' : ''}${unit === 'inHg' ? (data.trend3h * HPA_TO_INHG).toFixed(3) : data.trend3h.toFixed(1)} ${unit}`;
+    $('p90').textContent = fmt(th.highP90);
+    $('p10').textContent = fmt(th.lowP10);
+    const c24 = data.change24;
+    $('c24').textContent = c24 == null ? '—' : `${fmtS(c24)} ${unit}`;
+    $('c24').className = 'v' + (c24 == null ? '' : c24 >= th.riseP90 ? ' hi' : c24 <= th.fallP10 ? ' lo' : '');
+    $('c24N').textContent = c24 == null ? 'not enough data' :
+      (c24 >= th.riseP90 ? 'unusually fast rise' : c24 <= th.fallP10 ? 'unusually fast fall' : 'within the normal 80%');
+    $('rise90').textContent = fmtS(th.riseP90);
+    $('fall10').textContent = fmtS(th.fallP10);
+    $('basis').textContent = `Percentile lines are based on ${th.days} days of history (${dayName(th.from)} – ${dayName(th.to)}). ` +
+      `Only 10% of days had a high above the red line or a low below the purple line. ` +
+      `For 24-hour changes (${th.changes.toLocaleString()} hourly comparisons), only 10% rose more than ${fmtS(th.riseP90)} ${unit} ` +
+      `and only 10% fell more than ${fmtS(th.fallP10)} ${unit}.`;
+    $('updated').textContent = `Last fetched ${new Date(data.recentUpdated).toLocaleString()}.`;
+
+    // 24-hour change at the end of each day (the day's last reading vs. 24 hours before it).
+    const endChange = {};
+    data.hourly.forEach(p => { if (p.c != null) endChange[p.t.slice(0, 10)] = p.c; });
+    const rows = data.days.slice().reverse().map(d => {
+      const hc = d.high >= th.highP90 ? ' class="hi"' : '';
+      const lc = d.low <= th.lowP10 ? ' class="lo"' : '';
+      const c = endChange[d.date];
+      const cc = c == null ? '' : c >= th.riseP90 ? ' class="hi"' : c <= th.fallP10 ? ' class="lo"' : '';
+      return `<tr><td>${dayName(d.date)}</td><td${hc}>${fmt(d.high)}</td><td${lc}>${fmt(d.low)}</td><td>${fmt(d.high - d.low)}</td>` +
+        `<td${cc}>${c == null ? '—' : fmtS(c)}</td></tr>`;
+    });
+    $('days').innerHTML = rows.join('');
+
+    drawCharts();
+  }
+
+  function drawCharts() {
+    const th = data.thresholds;
+    const labels = data.hourly.map(p => p.t);
+    const flat = v => labels.map(() => conv(v));
+    const dash = (label, v, color) => ({ label, data: flat(v), borderColor: css(color), borderDash: [6, 4], borderWidth: 1.5, pointRadius: 0, pointHoverRadius: 0 });
+    const main = (label, vals) => ({ label, data: vals, borderColor: css('--line'), backgroundColor: css('--line'),
+      borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, tension: 0.25, spanGaps: true });
+
+    drawChart('chart', labels, [
+      main('Pressure', data.hourly.map(p => conv(p.p))),
+      dash('90th pct high', th.highP90, '--high'),
+      dash('10th pct low', th.lowP10, '--low'),
+    ], false);
+    drawChart('chartChange', labels, [
+      main('24h change', data.hourly.map(p => p.c == null ? null : conv(p.c))),
+      dash('90th pct rise', th.riseP90, '--high'),
+      dash('10th pct fall', th.fallP10, '--low'),
+    ], true);
+  }
+
+  function drawChart(id, labels, ds, signed) {
+    const muted = css('--muted'), grid = css('--grid'), text = css('--text');
+    const num = v => unit === 'inHg' ? v.toFixed(2) : v.toFixed(1);
+    if (charts[id]) charts[id].destroy();
+    charts[id] = new Chart($(id), {
+      type: 'line',
+      data: { labels, datasets: ds },
+      options: {
+        responsive: true, maintainAspectRatio: false, animation: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: {
+          legend: { labels: { color: muted, boxWidth: 18, boxHeight: 2 } },
+          tooltip: { callbacks: {
+            title: items => `${dayName(items[0].label)} ${timeName(items[0].label)}`,
+            label: c => `${c.dataset.label}: ${signed && c.parsed.y > 0 ? '+' : ''}${num(c.parsed.y)} ${unit}`,
+          } },
+        },
+        scales: {
+          x: { grid: { color: ctx => labels[ctx.index]?.endsWith('T00:00') ? grid : 'transparent' },
+               ticks: { color: muted, autoSkip: false, maxRotation: 0,
+                 callback: (v, i) => labels[i].endsWith('T12:00') ? parse(labels[i]).toLocaleDateString(undefined, { weekday: 'short' }) : null } },
+          y: { grid: { color: ctx => signed && ctx.tick.value === 0 ? text : grid, lineWidth: ctx => signed && ctx.tick.value === 0 ? 1.5 : 1 },
+               ticks: { color: muted, callback: v => (signed && v > 0 ? '+' : '') + (unit === 'inHg' ? v.toFixed(2) : v.toFixed(0)) },
+               title: { display: true, text: unit, color: muted } },
+        },
+      },
+    });
+  }
+
+  document.querySelectorAll('.units button').forEach(b => {
+    b.setAttribute('aria-pressed', String(b.dataset.u === unit));
+    b.addEventListener('click', () => {
+      unit = b.dataset.u;
+      try { localStorage.setItem('unit', unit); } catch (e) {}
+      document.querySelectorAll('.units button').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+      render();
+    });
+  });
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => data && drawCharts());
+
+  async function load() {
+    try {
+      const r = await fetch('/api/pressure', { cache: 'no-store' });
+      if (r.status === 503) { $('status').textContent = 'Downloading pressure history… this takes a few seconds on first start.'; setTimeout(load, 5000); return; }
+      if (!r.ok) throw new Error(r.status + ' ' + r.statusText);
+      data = await r.json();
+      $('status').hidden = true;
+      $('content').hidden = false;
+      render();
+    } catch (e) {
+      $('status').textContent = 'Could not load data: ' + e.message;
+      setTimeout(load, 30000);
+    }
+  }
+  load();
+  setInterval(load, 15 * 60 * 1000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
+})();
+</script>
+</body>
+</html>

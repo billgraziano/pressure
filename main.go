@@ -1,0 +1,251 @@
+package main
+
+import (
+	"context"
+	"embed"
+	"encoding/json"
+	"io/fs"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"strconv"
+	"sync"
+	"syscall"
+	"time"
+	_ "time/tzdata" // container images may not ship zoneinfo
+)
+
+//go:embed static
+var staticFS embed.FS
+
+// Config is read from environment variables so the location can change
+// without a rebuild. Defaults are Kansas City, MO 64112 (Country Club Plaza).
+type Config struct {
+	Place       string
+	Lat, Lon    float64
+	TZ          string
+	Loc         *time.Location
+	HistoryDays int
+	Port        string
+}
+
+func env(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+func envFloat(key string, def float64) float64 {
+	if v, err := strconv.ParseFloat(os.Getenv(key), 64); err == nil {
+		return v
+	}
+	return def
+}
+
+func loadConfig() Config {
+	cfg := Config{
+		Place:       env("PLACE", "Kansas City, MO 64112"),
+		Lat:         envFloat("LATITUDE", 39.0390),
+		Lon:         envFloat("LONGITUDE", -94.5920),
+		TZ:          env("TIMEZONE", "America/Chicago"),
+		HistoryDays: int(envFloat("HISTORY_DAYS", 730)),
+		Port:        env("PORT", "8080"),
+	}
+	loc, err := time.LoadLocation(cfg.TZ)
+	if err != nil {
+		log.Fatalf("bad TIMEZONE %q: %v", cfg.TZ, err)
+	}
+	cfg.Loc = loc
+	return cfg
+}
+
+// Point is one hourly value sent to the browser.
+type Point struct {
+	T string   `json:"t"`           // local time, YYYY-MM-DDTHH:MM
+	P float64  `json:"p"`           // hPa
+	C *float64 `json:"c,omitempty"` // change from 24 hours earlier, hPa
+}
+
+// Snapshot is the JSON payload served at /api/pressure.
+type Snapshot struct {
+	Place      string     `json:"place"`
+	Lat        float64    `json:"lat"`
+	Lon        float64    `json:"lon"`
+	Timezone   string     `json:"timezone"`
+	Hourly     []Point    `json:"hourly"`
+	Days       []DayRange `json:"days"`
+	Current    *Point     `json:"current,omitempty"`
+	Change24   *float64   `json:"change24,omitempty"`
+	Trend3h    float64    `json:"trend3h"`
+	TrendLabel string     `json:"trendLabel"`
+	Thresholds Thresholds `json:"thresholds"`
+	RecentAt   time.Time  `json:"recentUpdated"`
+	HistoryAt  time.Time  `json:"historyUpdated"`
+	Source     string     `json:"source"`
+}
+
+type store struct {
+	cfg Config
+
+	mu         sync.RWMutex
+	thresholds Thresholds
+	historyAt  time.Time
+	recent     []Reading
+	recentAt   time.Time
+}
+
+func (s *store) refreshHistory(ctx context.Context) error {
+	now := time.Now().In(s.cfg.Loc)
+	end := now.AddDate(0, 0, -1)
+	start := end.AddDate(0, 0, -s.cfg.HistoryDays+1)
+	rs, err := fetchHistory(ctx, s.cfg, start, end)
+	if err != nil {
+		return err
+	}
+	days := dailyRanges(rs, 20)
+	if len(days) == 0 {
+		return errNoData
+	}
+	th := computeThresholds(days, changes24(rs))
+	s.mu.Lock()
+	s.thresholds, s.historyAt = th, time.Now()
+	s.mu.Unlock()
+	log.Printf("history: %d days %s..%s  P90 high=%.1f hPa  P10 low=%.1f hPa  24h change P90=%+.1f P10=%+.1f hPa",
+		th.Days, th.From, th.To, th.HighP90, th.LowP10, th.RiseP90, th.FallP10)
+	return nil
+}
+
+func (s *store) refreshRecent(ctx context.Context) error {
+	// Fetch 8 days so every hour in the 7-day chart has a 24-hour change.
+	rs, err := fetchRecent(ctx, s.cfg, 8)
+	if err != nil {
+		return err
+	}
+	// The forecast endpoint includes the rest of today; keep only the last
+	// 8 days of observed hours.
+	now := time.Now()
+	kept := rs[:0]
+	for _, r := range rs {
+		if !r.Time.After(now) && r.Time.After(now.Add(-8*24*time.Hour)) {
+			kept = append(kept, r)
+		}
+	}
+	if len(kept) == 0 {
+		return errNoData
+	}
+	s.mu.Lock()
+	s.recent, s.recentAt = kept, time.Now()
+	s.mu.Unlock()
+	log.Printf("recent: %d hourly readings, latest %s = %.1f hPa", len(kept), kept[len(kept)-1].Time.Format(timeLayout), kept[len(kept)-1].HPa)
+	return nil
+}
+
+type errString string
+
+func (e errString) Error() string { return string(e) }
+
+const errNoData = errString("no data returned")
+
+// loop runs fn now and then every interval; on failure it retries sooner.
+func loop(ctx context.Context, name string, interval, retry time.Duration, fn func(context.Context) error) {
+	for {
+		wait := interval
+		if err := fn(ctx); err != nil {
+			log.Printf("%s refresh failed: %v (retrying in %s)", name, err, retry)
+			wait = retry
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+	}
+}
+
+func (s *store) snapshot() (Snapshot, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if len(s.recent) == 0 || s.historyAt.IsZero() {
+		return Snapshot{}, false
+	}
+	snap := Snapshot{
+		Place:      s.cfg.Place,
+		Lat:        s.cfg.Lat,
+		Lon:        s.cfg.Lon,
+		Timezone:   s.cfg.TZ,
+		Thresholds: s.thresholds,
+		RecentAt:   s.recentAt,
+		HistoryAt:  s.historyAt,
+		Source:     "Open-Meteo (open-meteo.com), sea-level pressure",
+	}
+
+	// s.recent holds 8 days; show the last 7, using the extra day so each
+	// hour can be compared with 24 hours earlier.
+	last := s.recent[len(s.recent)-1].Time
+	cutoff := last.Add(-7 * 24 * time.Hour)
+	var week []Reading
+	for _, r := range s.recent {
+		if r.Time.After(cutoff) {
+			week = append(week, r)
+		}
+	}
+	delta := map[int64]float64{}
+	for _, c := range changes24(s.recent) {
+		delta[c.Time.Unix()] = c.Delta
+	}
+	for _, r := range week {
+		pt := Point{T: r.Time.Format(timeLayout), P: r.HPa}
+		if d, ok := delta[r.Time.Unix()]; ok {
+			pt.C = &d
+		}
+		snap.Hourly = append(snap.Hourly, pt)
+	}
+	snap.Days = dailyRanges(week, 1)
+	snap.Current = &snap.Hourly[len(snap.Hourly)-1]
+	snap.Change24 = snap.Current.C
+	snap.Trend3h, snap.TrendLabel = trend(week)
+	return snap, true
+}
+
+func main() {
+	cfg := loadConfig()
+	s := &store{cfg: cfg}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	go loop(ctx, "history", 24*time.Hour, 10*time.Minute, s.refreshHistory)
+	go loop(ctx, "recent", time.Hour, 5*time.Minute, s.refreshRecent)
+
+	static, _ := fs.Sub(staticFS, "static")
+	mux := http.NewServeMux()
+	mux.Handle("GET /", http.FileServerFS(static))
+	mux.HandleFunc("GET /api/pressure", func(w http.ResponseWriter, r *http.Request) {
+		snap, ok := s.snapshot()
+		if !ok {
+			w.Header().Set("Retry-After", "10")
+			http.Error(w, "data is loading, try again shortly", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "public, max-age=300")
+		json.NewEncoder(w).Encode(snap)
+	})
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("ok"))
+	})
+
+	srv := &http.Server{Addr: ":" + cfg.Port, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		<-ctx.Done()
+		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		srv.Shutdown(shutdown)
+	}()
+	log.Printf("listening on :%s for %s (%.4f, %.4f)", cfg.Port, cfg.Place, cfg.Lat, cfg.Lon)
+	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		log.Fatal(err)
+	}
+}

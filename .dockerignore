@@ -1,0 +1,5 @@
+.git
+.claude
+*.exe
+fly.toml
+README.md
