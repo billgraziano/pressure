@@ -263,6 +263,26 @@
   });
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => data && drawCharts());
 
+  // Touch screens never send "mouse left the chart", so a tapped tooltip
+  // would stay up forever. Hide it 4 seconds after the finger lifts, or as
+  // soon as the user taps anywhere outside the chart.
+  const hideTooltip = c => {
+    if (!c || !c.tooltip || c.tooltip.getActiveElements().length === 0) return;
+    c.setActiveElements([]);
+    c.tooltip.setActiveElements([], { x: 0, y: 0 });
+    c.update('none');
+  };
+  let tooltipTimer = null;
+  document.addEventListener('touchend', e => {
+    const id = e.target.id;
+    if (!charts[id]) return;
+    clearTimeout(tooltipTimer);
+    tooltipTimer = setTimeout(() => hideTooltip(charts[id]), 4000);
+  }, { passive: true });
+  document.addEventListener('touchstart', e => {
+    Object.entries(charts).forEach(([id, c]) => { if (e.target.id !== id) hideTooltip(c); });
+  }, { passive: true });
+
   let historyPoll = null;
   async function load() {
     try {
