@@ -274,7 +274,7 @@
     }
   }
   load();
-  setInterval(load, 15 * 60 * 1000);
+  setInterval(load, 10 * 60 * 1000); // refresh the data every 10 minutes
   document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
 })();
 </script>
