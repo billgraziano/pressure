@@ -140,11 +140,12 @@ func fetchHistory(ctx context.Context, cfg Config, start, end time.Time) ([]Read
 	return all, nil
 }
 
-// fetchRecent returns hourly pressure for the past `days` days through the end of today.
-func fetchRecent(ctx context.Context, cfg Config, days int) ([]Reading, error) {
+// fetchRecent returns hourly pressure from `pastDays` days ago through the
+// end of the forecast. forecastDays counts today, so 8 = today + 7 days.
+func fetchRecent(ctx context.Context, cfg Config, pastDays, forecastDays int) ([]Reading, error) {
 	q := baseQuery(cfg)
-	q.Set("past_days", fmt.Sprint(days))
-	q.Set("forecast_days", "1")
+	q.Set("past_days", fmt.Sprint(pastDays))
+	q.Set("forecast_days", fmt.Sprint(forecastDays))
 	cctx, cancel := context.WithTimeout(ctx, chunkTimeout)
 	defer cancel()
 	return fetch(cctx, cfg.ForecastURL, q, cfg.Loc)

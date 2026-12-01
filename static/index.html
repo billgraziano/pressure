@@ -8,12 +8,12 @@
 <style>
   :root {
     --bg: #f8fafc; --card: #ffffff; --text: #0f172a; --muted: #64748b; --border: #e2e8f0;
-    --line: #2563eb; --high: #dc2626; --low: #7c3aed; --grid: rgba(100,116,139,.15);
+    --line: #2563eb; --fc: #0891b2; --high: #dc2626; --low: #7c3aed; --grid: rgba(100,116,139,.15);
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #0b1120; --card: #111827; --text: #e5e7eb; --muted: #94a3b8; --border: #1f2937;
-      --line: #60a5fa; --high: #f87171; --low: #a78bfa; --grid: rgba(148,163,184,.15);
+      --line: #60a5fa; --fc: #22d3ee; --high: #f87171; --low: #a78bfa; --grid: rgba(148,163,184,.15);
     }
   }
   * { box-sizing: border-box; }
@@ -65,13 +65,13 @@
 
   <div id="content" hidden>
     <section class="card">
-      <h2>Last 7 days</h2>
-      <div class="chart"><canvas id="chart" aria-label="Hourly pressure for the last 7 days"></canvas></div>
+      <h2>Pressure: last 7 days and 7-day forecast</h2>
+      <div class="chart"><canvas id="chart" aria-label="Hourly pressure for the last 7 days and the 7-day forecast"></canvas></div>
     </section>
 
     <section class="card">
       <h2>24-hour change</h2>
-      <div class="chart"><canvas id="chartChange" aria-label="Change in pressure from 24 hours earlier, hourly for the last 7 days"></canvas></div>
+      <div class="chart"><canvas id="chartChange" aria-label="Change in pressure from 24 hours earlier, hourly for the last 7 days and the 7-day forecast"></canvas></div>
     </section>
 
     <section class="tiles">
@@ -85,7 +85,15 @@
     </section>
 
     <section class="card">
-      <h2>Daily high / low</h2>
+      <h2>Forecast: daily high / low</h2>
+      <table>
+        <thead><tr><th>Day</th><th>High</th><th>Low</th><th>Range</th><th>24h change</th></tr></thead>
+        <tbody id="fcDays"></tbody>
+      </table>
+    </section>
+
+    <section class="card">
+      <h2>Past 7 days: daily high / low</h2>
       <table>
         <thead><tr><th>Day</th><th>High</th><th>Low</th><th>Range</th><th>24h change</th></tr></thead>
         <tbody id="days"></tbody>
@@ -155,41 +163,53 @@
     $('updated').textContent = `Last fetched ${new Date(data.recentUpdated).toLocaleString()}.`;
 
     // 24-hour change at the end of each day (the day's last reading vs. 24 hours before it).
+    const forecast = data.forecast || [];
     const endChange = {};
-    data.hourly.forEach(p => { if (p.c != null) endChange[p.t.slice(0, 10)] = p.c; });
-    const rows = data.days.slice().reverse().map(d => {
+    data.hourly.concat(forecast).forEach(p => { if (p.c != null) endChange[p.t.slice(0, 10)] = p.c; });
+    const rows = days => days.map(d => {
       const hc = d.high >= th.high ? ' class="hi"' : '';
       const lc = d.low <= th.low ? ' class="lo"' : '';
       const c = endChange[d.date];
       const cc = c == null ? '' : c >= th.rise ? ' class="hi"' : c <= th.fall ? ' class="lo"' : '';
       return `<tr><td>${dayName(d.date)}</td><td${hc}>${fmt(d.high)}</td><td${lc}>${fmt(d.low)}</td><td>${fmt(d.high - d.low)}</td>` +
         `<td${cc}>${c == null ? '—' : fmtS(c)}</td></tr>`;
-    });
-    $('days').innerHTML = rows.join('');
+    }).join('');
+    $('fcDays').innerHTML = rows(data.forecastDays || []) || '<tr><td colspan="5">No forecast available.</td></tr>';
+    $('days').innerHTML = rows(data.days.slice().reverse());
 
     drawCharts();
   }
 
   function drawCharts() {
     const th = data.thresholds;
-    const labels = data.hourly.map(p => p.t);
+    const past = data.hourly, future = data.forecast || [];
+    const labels = past.concat(future).map(p => p.t);
+    const nowIdx = past.length - 1;
     const flat = v => labels.map(() => conv(v));
     const dash = (label, v, color) => ({ label, data: flat(v), borderColor: css(color), borderDash: [6, 4], borderWidth: 1.5, pointRadius: 0, pointHoverRadius: 0 });
-    const main = (label, vals) => ({ label, data: vals, borderColor: css('--line'), backgroundColor: css('--line'),
-      borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, tension: 0.25, spanGaps: true });
+    const line = (label, vals, color, dashed) => ({ label, data: vals, borderColor: css(color), backgroundColor: css(color),
+      borderWidth: 2, borderDash: dashed ? [3, 3] : [], pointRadius: 0, pointHoverRadius: 4, tension: 0.25, spanGaps: true });
+    // Observed values fill the past and are null over the forecast; forecast
+    // values are null over the past except the last observed hour, so the two
+    // lines join up at "now".
+    const observed = get => past.map(get).concat(future.map(() => null));
+    const predicted = get => past.map((p, i) => i === nowIdx ? get(p) : null).concat(future.map(get));
+    const pres = p => conv(p.p), chg = p => p.c == null ? null : conv(p.c);
 
     // Dashed percentile lines are added only once the history is available.
-    drawChart('chart', labels, [
-      main('Pressure', data.hourly.map(p => conv(p.p))),
+    drawChart('chart', labels, nowIdx, [
+      line('Observed', observed(pres), '--line'),
+      line('Forecast', predicted(pres), '--fc', true),
       ...(th ? [dash(`${ord(th.pct)} pct high`, th.high, '--high'), dash(`${ord(100 - th.pct)} pct low`, th.low, '--low')] : []),
     ], false);
-    drawChart('chartChange', labels, [
-      main('24h change', data.hourly.map(p => p.c == null ? null : conv(p.c))),
+    drawChart('chartChange', labels, nowIdx, [
+      line('Observed', observed(chg), '--line'),
+      line('Forecast', predicted(chg), '--fc', true),
       ...(th ? [dash(`${ord(th.pct)} pct rise`, th.rise, '--high'), dash(`${ord(100 - th.pct)} pct fall`, th.fall, '--low')] : []),
     ], true);
   }
 
-  function drawChart(id, labels, ds, signed) {
+  function drawChart(id, labels, nowIdx, ds, signed) {
     const muted = css('--muted'), grid = css('--grid'), text = css('--text');
     const num = v => unit === 'inHg' ? v.toFixed(2) : v.toFixed(1);
     if (charts[id]) charts[id].destroy();
@@ -202,14 +222,20 @@
         plugins: {
           legend: { labels: { color: muted, boxWidth: 18, boxHeight: 2 } },
           tooltip: { callbacks: {
-            title: items => `${dayName(items[0].label)} ${timeName(items[0].label)}`,
+            title: items => `${dayName(items[0].label)} ${timeName(items[0].label)}${items[0].dataIndex > nowIdx ? ' (forecast)' : ''}`,
             label: c => `${c.dataset.label}: ${signed && c.parsed.y > 0 ? '+' : ''}${num(c.parsed.y)} ${unit}`,
           } },
         },
         scales: {
-          x: { grid: { color: ctx => labels[ctx.index]?.endsWith('T00:00') ? grid : 'transparent' },
+          // Faint lines at midnight; a solid line at "now" where the forecast starts.
+          x: { grid: { color: ctx => ctx.index === nowIdx ? text : labels[ctx.index]?.endsWith('T00:00') ? grid : 'transparent',
+                       lineWidth: ctx => ctx.index === nowIdx ? 1.5 : 1 },
                ticks: { color: muted, autoSkip: false, maxRotation: 0,
-                 callback: (v, i) => labels[i].endsWith('T12:00') ? parse(labels[i]).toLocaleDateString(undefined, { weekday: 'short' }) : null } },
+                 // 15 days of labels: use one-letter weekdays on narrow screens.
+                 callback: function (v, i) {
+                   if (!labels[i].endsWith('T12:00')) return null;
+                   return parse(labels[i]).toLocaleDateString(undefined, { weekday: this.chart.width < 560 ? 'narrow' : 'short' });
+                 } } },
           y: { grid: { color: ctx => signed && ctx.tick.value === 0 ? text : grid, lineWidth: ctx => signed && ctx.tick.value === 0 ? 1.5 : 1 },
                ticks: { color: muted, callback: v => (signed && v > 0 ? '+' : '') + (unit === 'inHg' ? v.toFixed(2) : v.toFixed(0)) },
                title: { display: true, text: unit, color: muted } },

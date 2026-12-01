@@ -74,21 +74,23 @@ type Point struct {
 
 // Snapshot is the JSON payload served at /api/pressure.
 type Snapshot struct {
-	Place      string      `json:"place"`
-	Lat        float64     `json:"lat"`
-	Lon        float64     `json:"lon"`
-	Timezone   string      `json:"timezone"`
-	Hourly     []Point     `json:"hourly"`
-	Days       []DayRange  `json:"days"`
-	Current    *Point      `json:"current,omitempty"`
-	Change24   *float64    `json:"change24,omitempty"`
-	Trend3h    float64     `json:"trend3h"`
-	TrendLabel string      `json:"trendLabel"`
-	LinePct    float64     `json:"linePct"`              // percentile the lines are drawn at (linePercentile)
-	Thresholds *Thresholds `json:"thresholds,omitempty"` // nil until the history has downloaded
-	RecentAt   time.Time   `json:"recentUpdated"`
-	HistoryAt  time.Time   `json:"historyUpdated"`
-	Source     string      `json:"source"`
+	Place        string      `json:"place"`
+	Lat          float64     `json:"lat"`
+	Lon          float64     `json:"lon"`
+	Timezone     string      `json:"timezone"`
+	Hourly       []Point     `json:"hourly"`       // observed, last 7 days
+	Days         []DayRange  `json:"days"`         // observed daily high/low
+	Forecast     []Point     `json:"forecast"`     // hourly forecast, rest of today + next 7 days
+	ForecastDays []DayRange  `json:"forecastDays"` // forecast daily high/low, days after today
+	Current      *Point      `json:"current,omitempty"`
+	Change24     *float64    `json:"change24,omitempty"`
+	Trend3h      float64     `json:"trend3h"`
+	TrendLabel   string      `json:"trendLabel"`
+	LinePct      float64     `json:"linePct"`              // percentile the lines are drawn at (linePercentile)
+	Thresholds   *Thresholds `json:"thresholds,omitempty"` // nil until the history has downloaded
+	RecentAt     time.Time   `json:"recentUpdated"`
+	HistoryAt    time.Time   `json:"historyUpdated"`
+	Source       string      `json:"source"`
 }
 
 type store struct {
@@ -98,6 +100,7 @@ type store struct {
 	thresholds Thresholds
 	historyAt  time.Time
 	recent     []Reading
+	forecast   []Reading
 	recentAt   time.Time
 }
 
@@ -123,17 +126,20 @@ func (s *store) refreshHistory(ctx context.Context) error {
 }
 
 func (s *store) refreshRecent(ctx context.Context) error {
-	// Fetch 8 days so every hour in the 7-day chart has a 24-hour change.
-	rs, err := fetchRecent(ctx, s.cfg, 8)
+	// Fetch 8 past days so every hour in the 7-day chart has a 24-hour
+	// change, plus today and the next 7 days of forecast.
+	rs, err := fetchRecent(ctx, s.cfg, 8, 8)
 	if err != nil {
 		return err
 	}
-	// The forecast endpoint includes the rest of today; keep only the last
-	// 8 days of observed hours.
+	// Split at now: the last 8 days of observed hours, and every future hour.
 	now := time.Now()
-	kept := rs[:0]
+	var kept, future []Reading
 	for _, r := range rs {
-		if !r.Time.After(now) && r.Time.After(now.Add(-8*24*time.Hour)) {
+		switch {
+		case r.Time.After(now):
+			future = append(future, r)
+		case r.Time.After(now.Add(-8 * 24 * time.Hour)):
 			kept = append(kept, r)
 		}
 	}
@@ -141,10 +147,19 @@ func (s *store) refreshRecent(ctx context.Context) error {
 		return errNoData
 	}
 	s.mu.Lock()
-	s.recent, s.recentAt = kept, time.Now()
+	s.recent, s.forecast, s.recentAt = kept, future, time.Now()
 	s.mu.Unlock()
-	log.Printf("recent: %d hourly readings, latest %s = %.1f hPa", len(kept), kept[len(kept)-1].Time.Format(timeLayout), kept[len(kept)-1].HPa)
+	log.Printf("recent: %d hourly readings, latest %s = %.1f hPa; forecast: %d hours through %s",
+		len(kept), kept[len(kept)-1].Time.Format(timeLayout), kept[len(kept)-1].HPa,
+		len(future), lastTime(future))
 	return nil
+}
+
+func lastTime(rs []Reading) string {
+	if len(rs) == 0 {
+		return "-"
+	}
+	return rs[len(rs)-1].Time.Format(timeLayout)
 }
 
 type errString string
@@ -221,18 +236,34 @@ func (s *store) snapshot() (Snapshot, bool) {
 			week = append(week, r)
 		}
 	}
+	// 24-hour changes run across observed and forecast hours together, so the
+	// first forecast day compares against observed pressure.
+	all := append(append([]Reading(nil), s.recent...), s.forecast...)
 	delta := map[int64]float64{}
-	for _, c := range changes24(s.recent) {
+	for _, c := range changes24(all) {
 		delta[c.Time.Unix()] = c.Delta
 	}
-	for _, r := range week {
-		pt := Point{T: r.Time.Format(timeLayout), P: r.HPa}
-		if d, ok := delta[r.Time.Unix()]; ok {
-			pt.C = &d
+	points := func(rs []Reading) []Point {
+		out := make([]Point, 0, len(rs))
+		for _, r := range rs {
+			pt := Point{T: r.Time.Format(timeLayout), P: r.HPa}
+			if d, ok := delta[r.Time.Unix()]; ok {
+				pt.C = &d
+			}
+			out = append(out, pt)
 		}
-		snap.Hourly = append(snap.Hourly, pt)
+		return out
 	}
+	snap.Hourly = points(week)
+	snap.Forecast = points(s.forecast)
 	snap.Days = dailyRanges(week, 1)
+	// Forecast table: whole days after today (today stays in the observed table).
+	today := s.recent[len(s.recent)-1].Time.Format("2006-01-02")
+	for _, d := range dailyRanges(s.forecast, 20) {
+		if d.Date > today {
+			snap.ForecastDays = append(snap.ForecastDays, d)
+		}
+	}
 	snap.Current = &snap.Hourly[len(snap.Hourly)-1]
 	snap.Change24 = snap.Current.C
 	snap.Trend3h, snap.TrendLabel = trend(week)
