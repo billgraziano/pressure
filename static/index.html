@@ -123,7 +123,12 @@
 
   function render() {
     if (!data) return;
-    const th = data.thresholds;
+    // Until the history download finishes there are no percentile lines; NaN
+    // values make every "beyond the line" comparison below false.
+    const hasTh = !!data.thresholds;
+    const th = data.thresholds || { pct: data.linePct, high: NaN, low: NaN, rise: NaN, fall: NaN };
+    const fmtT = v => hasTh ? fmt(v) : '—';
+    const fmtTS = v => hasTh ? fmtS(v) : '—';
     $('place').textContent = data.place;
     $('now').textContent = fmtU(data.current.p);
     $('nowAt').textContent = `${dayName(data.current.t)} ${timeName(data.current.t)}`;
@@ -133,16 +138,17 @@
     const tail = Math.round(100 - th.pct); // % of history beyond each line
     document.querySelectorAll('.pHi').forEach(el => el.textContent = ord(th.pct));
     document.querySelectorAll('.pLo').forEach(el => el.textContent = ord(100 - th.pct));
-    $('pHigh').textContent = fmt(th.high);
-    $('pLow').textContent = fmt(th.low);
+    $('pHigh').textContent = fmtT(th.high);
+    $('pLow').textContent = fmtT(th.low);
     const c24 = data.change24;
     $('c24').textContent = c24 == null ? '—' : `${fmtS(c24)} ${unit}`;
     $('c24').className = 'v' + (c24 == null ? '' : c24 >= th.rise ? ' hi' : c24 <= th.fall ? ' lo' : '');
-    $('c24N').textContent = c24 == null ? 'not enough data' :
+    $('c24N').textContent = c24 == null ? 'not enough data' : !hasTh ? 'percentiles loading…' :
       (c24 >= th.rise ? 'unusually fast rise' : c24 <= th.fall ? 'unusually fast fall' : `within the normal ${100 - 2 * tail}%`);
-    $('pRise').textContent = fmtS(th.rise);
-    $('pFall').textContent = fmtS(th.fall);
-    $('basis').textContent = `Percentile lines are based on ${th.days} days of history (${dayName(th.from)} – ${dayName(th.to)}). ` +
+    $('pRise').textContent = fmtTS(th.rise);
+    $('pFall').textContent = fmtTS(th.fall);
+    $('basis').textContent = !hasTh ? 'Percentile lines will appear once the 2-year pressure history finishes downloading.' :
+      `Percentile lines are based on ${th.days} days of history (${dayName(th.from)} – ${dayName(th.to)}). ` +
       `Only ${tail}% of days had a high above the red line or a low below the purple line. ` +
       `For 24-hour changes (${th.changes.toLocaleString()} hourly comparisons), only ${tail}% rose more than ${fmtS(th.rise)} ${unit} ` +
       `and only ${tail}% fell more than ${fmtS(th.fall)} ${unit}.`;
@@ -172,15 +178,14 @@
     const main = (label, vals) => ({ label, data: vals, borderColor: css('--line'), backgroundColor: css('--line'),
       borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, tension: 0.25, spanGaps: true });
 
+    // Dashed percentile lines are added only once the history is available.
     drawChart('chart', labels, [
       main('Pressure', data.hourly.map(p => conv(p.p))),
-      dash(`${ord(th.pct)} pct high`, th.high, '--high'),
-      dash(`${ord(100 - th.pct)} pct low`, th.low, '--low'),
+      ...(th ? [dash(`${ord(th.pct)} pct high`, th.high, '--high'), dash(`${ord(100 - th.pct)} pct low`, th.low, '--low')] : []),
     ], false);
     drawChart('chartChange', labels, [
       main('24h change', data.hourly.map(p => p.c == null ? null : conv(p.c))),
-      dash(`${ord(th.pct)} pct rise`, th.rise, '--high'),
-      dash(`${ord(100 - th.pct)} pct fall`, th.fall, '--low'),
+      ...(th ? [dash(`${ord(th.pct)} pct rise`, th.rise, '--high'), dash(`${ord(100 - th.pct)} pct fall`, th.fall, '--low')] : []),
     ], true);
   }
 
@@ -224,15 +229,19 @@
   });
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => data && drawCharts());
 
+  let historyPoll = null;
   async function load() {
     try {
       const r = await fetch('/api/pressure', { cache: 'no-store' });
-      if (r.status === 503) { $('status').textContent = 'Downloading pressure history… this takes a few seconds on first start.'; setTimeout(load, 5000); return; }
+      if (r.status === 503) { $('status').textContent = 'Downloading pressure data… this takes a few seconds on first start.'; setTimeout(load, 5000); return; }
       if (!r.ok) throw new Error(r.status + ' ' + r.statusText);
       data = await r.json();
       $('status').hidden = true;
       $('content').hidden = false;
       render();
+      // Check back soon for the percentile lines if the history is still downloading.
+      clearTimeout(historyPoll);
+      if (!data.thresholds) historyPoll = setTimeout(load, 15000);
     } catch (e) {
       $('status').textContent = 'Could not load data: ' + e.message;
       setTimeout(load, 30000);

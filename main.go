@@ -28,6 +28,8 @@ type Config struct {
 	Loc         *time.Location
 	HistoryDays int
 	Port        string
+	ArchiveURL  string // Open-Meteo endpoints; overridable for testing
+	ForecastURL string
 }
 
 func env(key, def string) string {
@@ -52,6 +54,8 @@ func loadConfig() Config {
 		TZ:          env("TIMEZONE", "America/Chicago"),
 		HistoryDays: int(envFloat("HISTORY_DAYS", 730)),
 		Port:        env("PORT", "8080"),
+		ArchiveURL:  env("ARCHIVE_URL", defaultArchiveURL),
+		ForecastURL: env("FORECAST_URL", defaultForecastURL),
 	}
 	loc, err := time.LoadLocation(cfg.TZ)
 	if err != nil {
@@ -70,20 +74,21 @@ type Point struct {
 
 // Snapshot is the JSON payload served at /api/pressure.
 type Snapshot struct {
-	Place      string     `json:"place"`
-	Lat        float64    `json:"lat"`
-	Lon        float64    `json:"lon"`
-	Timezone   string     `json:"timezone"`
-	Hourly     []Point    `json:"hourly"`
-	Days       []DayRange `json:"days"`
-	Current    *Point     `json:"current,omitempty"`
-	Change24   *float64   `json:"change24,omitempty"`
-	Trend3h    float64    `json:"trend3h"`
-	TrendLabel string     `json:"trendLabel"`
-	Thresholds Thresholds `json:"thresholds"`
-	RecentAt   time.Time  `json:"recentUpdated"`
-	HistoryAt  time.Time  `json:"historyUpdated"`
-	Source     string     `json:"source"`
+	Place      string      `json:"place"`
+	Lat        float64     `json:"lat"`
+	Lon        float64     `json:"lon"`
+	Timezone   string      `json:"timezone"`
+	Hourly     []Point     `json:"hourly"`
+	Days       []DayRange  `json:"days"`
+	Current    *Point      `json:"current,omitempty"`
+	Change24   *float64    `json:"change24,omitempty"`
+	Trend3h    float64     `json:"trend3h"`
+	TrendLabel string      `json:"trendLabel"`
+	LinePct    float64     `json:"linePct"`              // percentile the lines are drawn at (linePercentile)
+	Thresholds *Thresholds `json:"thresholds,omitempty"` // nil until the history has downloaded
+	RecentAt   time.Time   `json:"recentUpdated"`
+	HistoryAt  time.Time   `json:"historyUpdated"`
+	Source     string      `json:"source"`
 }
 
 type store struct {
@@ -148,13 +153,32 @@ func (e errString) Error() string { return string(e) }
 
 const errNoData = errString("no data returned")
 
-// loop runs fn now and then every interval; on failure it retries sooner.
-func loop(ctx context.Context, name string, interval, retry time.Duration, fn func(context.Context) error) {
+// retryDelays is how long to wait after the 1st, 2nd, ... consecutive
+// failure; after the last one, keep waiting that long.
+var retryDelays = []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 5 * time.Minute, 10 * time.Minute}
+
+func retryDelay(failures int) time.Duration {
+	if failures < 1 {
+		failures = 1
+	}
+	if failures > len(retryDelays) {
+		failures = len(retryDelays)
+	}
+	return retryDelays[failures-1]
+}
+
+// loop runs fn now and then every interval. After a failure it retries
+// sooner, backing off the more times in a row it fails.
+func loop(ctx context.Context, name string, interval time.Duration, fn func(context.Context) error) {
+	failures := 0
 	for {
 		wait := interval
 		if err := fn(ctx); err != nil {
-			log.Printf("%s refresh failed: %v (retrying in %s)", name, err, retry)
-			wait = retry
+			failures++
+			wait = retryDelay(failures)
+			log.Printf("%s refresh failed (%d in a row): %v (retrying in %s)", name, failures, err, wait)
+		} else {
+			failures = 0
 		}
 		select {
 		case <-ctx.Done():
@@ -167,18 +191,24 @@ func loop(ctx context.Context, name string, interval, retry time.Duration, fn fu
 func (s *store) snapshot() (Snapshot, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if len(s.recent) == 0 || s.historyAt.IsZero() {
+	// The charts only need recent data; the percentile lines are added once
+	// the (slower) history download finishes.
+	if len(s.recent) == 0 {
 		return Snapshot{}, false
 	}
 	snap := Snapshot{
-		Place:      s.cfg.Place,
-		Lat:        s.cfg.Lat,
-		Lon:        s.cfg.Lon,
-		Timezone:   s.cfg.TZ,
-		Thresholds: s.thresholds,
-		RecentAt:   s.recentAt,
-		HistoryAt:  s.historyAt,
-		Source:     "Open-Meteo (open-meteo.com), sea-level pressure",
+		Place:     s.cfg.Place,
+		Lat:       s.cfg.Lat,
+		Lon:       s.cfg.Lon,
+		Timezone:  s.cfg.TZ,
+		RecentAt:  s.recentAt,
+		HistoryAt: s.historyAt,
+		LinePct:   linePercentile,
+		Source:    "Open-Meteo (open-meteo.com), sea-level pressure",
+	}
+	if !s.historyAt.IsZero() {
+		th := s.thresholds
+		snap.Thresholds = &th
 	}
 
 	// s.recent holds 8 days; show the last 7, using the extra day so each
@@ -216,8 +246,8 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	go loop(ctx, "history", 24*time.Hour, 10*time.Minute, s.refreshHistory)
-	go loop(ctx, "recent", time.Hour, 5*time.Minute, s.refreshRecent)
+	go loop(ctx, "history", 24*time.Hour, s.refreshHistory)
+	go loop(ctx, "recent", time.Hour, s.refreshRecent)
 
 	static, _ := fs.Sub(staticFS, "static")
 	mux := http.NewServeMux()
@@ -230,7 +260,11 @@ func main() {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Cache-Control", "public, max-age=300")
+		if snap.Thresholds == nil {
+			w.Header().Set("Cache-Control", "no-store") // page polls until history arrives
+		} else {
+			w.Header().Set("Cache-Control", "public, max-age=300")
+		}
 		json.NewEncoder(w).Encode(snap)
 	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
