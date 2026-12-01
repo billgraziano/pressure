@@ -212,6 +212,7 @@
   function drawChart(id, labels, nowIdx, ds, signed) {
     const muted = css('--muted'), grid = css('--grid'), text = css('--text');
     const num = v => unit === 'inHg' ? v.toFixed(2) : v.toFixed(1);
+    const narrow = $(id).parentElement.clientWidth < 560;
     if (charts[id]) charts[id].destroy();
     charts[id] = new Chart($(id), {
       type: 'line',
@@ -220,7 +221,14 @@
         responsive: true, maintainAspectRatio: false, animation: false,
         interaction: { mode: 'index', intersect: false },
         plugins: {
-          legend: { labels: { color: muted, boxWidth: 18, boxHeight: 2 } },
+          // On narrow screens, shorten the legend ("95th pct high" -> "95th")
+          // and tighten its spacing so all four entries fit on one line.
+          legend: { labels: {
+            color: muted, boxHeight: 2,
+            boxWidth: narrow ? 12 : 18, padding: narrow ? 6 : 10, font: { size: narrow ? 11 : 12 },
+            generateLabels: chart => Chart.defaults.plugins.legend.labels.generateLabels(chart)
+              .map(l => chart.width < 560 ? { ...l, text: l.text.replace(/ pct .*$/, '') } : l),
+          } },
           tooltip: { callbacks: {
             title: items => `${dayName(items[0].label)} ${timeName(items[0].label)}${items[0].dataIndex > nowIdx ? ' (forecast)' : ''}`,
             label: c => `${c.dataset.label}: ${signed && c.parsed.y > 0 ? '+' : ''}${num(c.parsed.y)} ${unit}`,
