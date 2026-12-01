@@ -36,9 +36,14 @@
   .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px; margin-bottom: 16px; }
   .chart { position: relative; height: 360px; }
   @media (max-width: 600px) { .chart { height: 280px; } .tile .v { font-size: 1.3rem; } }
+  /* Phones: keep each table row on one line. */
+  @media (max-width: 480px) { table { font-size: .875rem; } th, td { padding: 6px 4px; } .wide { display: none; } }
+  @media (max-width: 360px) { main { padding: 12px 10px; } .card { padding: 10px 8px; } table { font-size: .8rem; } th, td { padding: 5px 3px; } }
+  /* Safety net: if a table still cannot fit, scroll it inside its card rather than the whole page. */
+  .table-wrap { overflow-x: auto; }
   h2 { font-size: 1rem; margin: 0 0 8px; }
   table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
-  th, td { padding: 6px 8px; text-align: right; border-bottom: 1px solid var(--border); }
+  th, td { padding: 6px 8px; text-align: right; border-bottom: 1px solid var(--border); white-space: nowrap; }
   th:first-child, td:first-child { text-align: left; }
   th { color: var(--muted); font-weight: 500; font-size: .85rem; }
   .hi { color: var(--high); font-weight: 600; }
@@ -86,18 +91,18 @@
 
     <section class="card">
       <h2>Forecast: daily high / low</h2>
-      <table>
-        <thead><tr><th>Day</th><th>High</th><th>Low</th><th>Range</th><th>24h change</th></tr></thead>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Day</th><th>High</th><th>Low</th><th>Range</th><th>24h<span class="wide"> change</span></th></tr></thead>
         <tbody id="fcDays"></tbody>
-      </table>
+      </table></div>
     </section>
 
     <section class="card">
       <h2>Past 7 days: daily high / low</h2>
-      <table>
-        <thead><tr><th>Day</th><th>High</th><th>Low</th><th>Range</th><th>24h change</th></tr></thead>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Day</th><th>High</th><th>Low</th><th>Range</th><th>24h<span class="wide"> change</span></th></tr></thead>
         <tbody id="days"></tbody>
-      </table>
+      </table></div>
     </section>
 
     <footer>
@@ -124,6 +129,10 @@
   const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
   const parse = s => { const [d, t] = s.split('T'); const [y, m, dd] = d.split('-').map(Number); const [h, mi] = (t || '0:0').split(':').map(Number); return new Date(y, m - 1, dd, h, mi); };
   const dayName = s => parse(s).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+  // Table dates: "Mon, Nov 30", or "Mon 11/30" on phones so each row fits on one line.
+  const tableDay = s => innerWidth < 480
+    ? parse(s).toLocaleDateString(undefined, { weekday: 'short' }) + ' ' + parse(s).toLocaleDateString(undefined, { month: 'numeric', day: 'numeric' })
+    : dayName(s);
   const timeName = s => parse(s).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
   const $ = id => document.getElementById(id);
   // 95 -> "95th", 5 -> "5th", 1 -> "1st", 2 -> "2nd", 3 -> "3rd"
@@ -171,7 +180,7 @@
       const lc = d.low <= th.low ? ' class="lo"' : '';
       const c = endChange[d.date];
       const cc = c == null ? '' : c >= th.rise ? ' class="hi"' : c <= th.fall ? ' class="lo"' : '';
-      return `<tr><td>${dayName(d.date)}</td><td${hc}>${fmt(d.high)}</td><td${lc}>${fmt(d.low)}</td><td>${fmt(d.high - d.low)}</td>` +
+      return `<tr><td>${tableDay(d.date)}</td><td${hc}>${fmt(d.high)}</td><td${lc}>${fmt(d.low)}</td><td>${fmt(d.high - d.low)}</td>` +
         `<td${cc}>${c == null ? '—' : fmtS(c)}</td></tr>`;
     }).join('');
     $('fcDays').innerHTML = rows(data.forecastDays || []) || '<tr><td colspan="5">No forecast available.</td></tr>';
