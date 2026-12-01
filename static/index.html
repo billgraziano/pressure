@@ -44,6 +44,7 @@
   .hi { color: var(--high); font-weight: 600; }
   .lo { color: var(--low); font-weight: 600; }
   footer { color: var(--muted); font-size: .8rem; }
+  #content { margin-top: 16px; }
   #status { color: var(--muted); padding: 40px 0; text-align: center; }
   a { color: var(--line); }
 </style>
@@ -63,16 +64,6 @@
   <div id="status">Loading…</div>
 
   <div id="content" hidden>
-    <section class="tiles">
-      <div class="tile"><div class="k">Now</div><div class="v" id="now"></div><div class="n" id="nowAt"></div></div>
-      <div class="tile"><div class="k">3-hour trend</div><div class="v" id="trend"></div><div class="n" id="trendN"></div></div>
-      <div class="tile"><div class="k">90th pct high</div><div class="v hi" id="p90"></div><div class="n">daily highs</div></div>
-      <div class="tile"><div class="k">10th pct low</div><div class="v lo" id="p10"></div><div class="n">daily lows</div></div>
-      <div class="tile"><div class="k">24-hour change</div><div class="v" id="c24"></div><div class="n" id="c24N"></div></div>
-      <div class="tile"><div class="k">90th pct 24h rise</div><div class="v hi" id="rise90"></div><div class="n">24-hour changes</div></div>
-      <div class="tile"><div class="k">10th pct 24h fall</div><div class="v lo" id="fall10"></div><div class="n">24-hour changes</div></div>
-    </section>
-
     <section class="card">
       <h2>Last 7 days</h2>
       <div class="chart"><canvas id="chart" aria-label="Hourly pressure for the last 7 days"></canvas></div>
@@ -81,6 +72,16 @@
     <section class="card">
       <h2>24-hour change</h2>
       <div class="chart"><canvas id="chartChange" aria-label="Change in pressure from 24 hours earlier, hourly for the last 7 days"></canvas></div>
+    </section>
+
+    <section class="tiles">
+      <div class="tile"><div class="k">Now</div><div class="v" id="now"></div><div class="n" id="nowAt"></div></div>
+      <div class="tile"><div class="k">3-hour trend</div><div class="v" id="trend"></div><div class="n" id="trendN"></div></div>
+      <div class="tile"><div class="k">90th pct high</div><div class="v hi" id="p90"></div><div class="n">daily highs</div></div>
+      <div class="tile"><div class="k">10th pct low</div><div class="v lo" id="p10"></div><div class="n">daily lows</div></div>
+      <div class="tile"><div class="k">24-hour change</div><div class="v" id="c24"></div><div class="n" id="c24N"></div></div>
+      <div class="tile"><div class="k">90th pct 24h rise</div><div class="v hi" id="rise90"></div><div class="n">24-hour changes</div></div>
+      <div class="tile"><div class="k">10th pct 24h fall</div><div class="v lo" id="fall10"></div><div class="n">24-hour changes</div></div>
     </section>
 
     <section class="card">
