@@ -77,11 +77,11 @@
     <section class="tiles">
       <div class="tile"><div class="k">Now</div><div class="v" id="now"></div><div class="n" id="nowAt"></div></div>
       <div class="tile"><div class="k">3-hour trend</div><div class="v" id="trend"></div><div class="n" id="trendN"></div></div>
-      <div class="tile"><div class="k">90th pct high</div><div class="v hi" id="p90"></div><div class="n">daily highs</div></div>
-      <div class="tile"><div class="k">10th pct low</div><div class="v lo" id="p10"></div><div class="n">daily lows</div></div>
+      <div class="tile"><div class="k"><span class="pHi"></span> pct high</div><div class="v hi" id="pHigh"></div><div class="n">daily highs</div></div>
+      <div class="tile"><div class="k"><span class="pLo"></span> pct low</div><div class="v lo" id="pLow"></div><div class="n">daily lows</div></div>
       <div class="tile"><div class="k">24-hour change</div><div class="v" id="c24"></div><div class="n" id="c24N"></div></div>
-      <div class="tile"><div class="k">90th pct 24h rise</div><div class="v hi" id="rise90"></div><div class="n">24-hour changes</div></div>
-      <div class="tile"><div class="k">10th pct 24h fall</div><div class="v lo" id="fall10"></div><div class="n">24-hour changes</div></div>
+      <div class="tile"><div class="k"><span class="pHi"></span> pct 24h rise</div><div class="v hi" id="pRise"></div><div class="n">24-hour changes</div></div>
+      <div class="tile"><div class="k"><span class="pLo"></span> pct 24h fall</div><div class="v lo" id="pFall"></div><div class="n">24-hour changes</div></div>
     </section>
 
     <section class="card">
@@ -118,6 +118,8 @@
   const dayName = s => parse(s).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
   const timeName = s => parse(s).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
   const $ = id => document.getElementById(id);
+  // 95 -> "95th", 5 -> "5th", 1 -> "1st", 2 -> "2nd", 3 -> "3rd"
+  const ord = n => { const r = Math.round(n), t = r % 100; return r + ((t >= 11 && t <= 13) ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' }[r % 10] || 'th')); };
 
   function render() {
     if (!data) return;
@@ -128,29 +130,32 @@
     const arrow = { rising: '↑', falling: '↓', steady: '→' }[data.trendLabel] || '';
     $('trend').textContent = `${arrow} ${data.trendLabel}`;
     $('trendN').textContent = `${data.trend3h >= 0 ? '+' : ''}${unit === 'inHg' ? (data.trend3h * HPA_TO_INHG).toFixed(3) : data.trend3h.toFixed(1)} ${unit}`;
-    $('p90').textContent = fmt(th.highP90);
-    $('p10').textContent = fmt(th.lowP10);
+    const tail = Math.round(100 - th.pct); // % of history beyond each line
+    document.querySelectorAll('.pHi').forEach(el => el.textContent = ord(th.pct));
+    document.querySelectorAll('.pLo').forEach(el => el.textContent = ord(100 - th.pct));
+    $('pHigh').textContent = fmt(th.high);
+    $('pLow').textContent = fmt(th.low);
     const c24 = data.change24;
     $('c24').textContent = c24 == null ? '—' : `${fmtS(c24)} ${unit}`;
-    $('c24').className = 'v' + (c24 == null ? '' : c24 >= th.riseP90 ? ' hi' : c24 <= th.fallP10 ? ' lo' : '');
+    $('c24').className = 'v' + (c24 == null ? '' : c24 >= th.rise ? ' hi' : c24 <= th.fall ? ' lo' : '');
     $('c24N').textContent = c24 == null ? 'not enough data' :
-      (c24 >= th.riseP90 ? 'unusually fast rise' : c24 <= th.fallP10 ? 'unusually fast fall' : 'within the normal 80%');
-    $('rise90').textContent = fmtS(th.riseP90);
-    $('fall10').textContent = fmtS(th.fallP10);
+      (c24 >= th.rise ? 'unusually fast rise' : c24 <= th.fall ? 'unusually fast fall' : `within the normal ${100 - 2 * tail}%`);
+    $('pRise').textContent = fmtS(th.rise);
+    $('pFall').textContent = fmtS(th.fall);
     $('basis').textContent = `Percentile lines are based on ${th.days} days of history (${dayName(th.from)} – ${dayName(th.to)}). ` +
-      `Only 10% of days had a high above the red line or a low below the purple line. ` +
-      `For 24-hour changes (${th.changes.toLocaleString()} hourly comparisons), only 10% rose more than ${fmtS(th.riseP90)} ${unit} ` +
-      `and only 10% fell more than ${fmtS(th.fallP10)} ${unit}.`;
+      `Only ${tail}% of days had a high above the red line or a low below the purple line. ` +
+      `For 24-hour changes (${th.changes.toLocaleString()} hourly comparisons), only ${tail}% rose more than ${fmtS(th.rise)} ${unit} ` +
+      `and only ${tail}% fell more than ${fmtS(th.fall)} ${unit}.`;
     $('updated').textContent = `Last fetched ${new Date(data.recentUpdated).toLocaleString()}.`;
 
     // 24-hour change at the end of each day (the day's last reading vs. 24 hours before it).
     const endChange = {};
     data.hourly.forEach(p => { if (p.c != null) endChange[p.t.slice(0, 10)] = p.c; });
     const rows = data.days.slice().reverse().map(d => {
-      const hc = d.high >= th.highP90 ? ' class="hi"' : '';
-      const lc = d.low <= th.lowP10 ? ' class="lo"' : '';
+      const hc = d.high >= th.high ? ' class="hi"' : '';
+      const lc = d.low <= th.low ? ' class="lo"' : '';
       const c = endChange[d.date];
-      const cc = c == null ? '' : c >= th.riseP90 ? ' class="hi"' : c <= th.fallP10 ? ' class="lo"' : '';
+      const cc = c == null ? '' : c >= th.rise ? ' class="hi"' : c <= th.fall ? ' class="lo"' : '';
       return `<tr><td>${dayName(d.date)}</td><td${hc}>${fmt(d.high)}</td><td${lc}>${fmt(d.low)}</td><td>${fmt(d.high - d.low)}</td>` +
         `<td${cc}>${c == null ? '—' : fmtS(c)}</td></tr>`;
     });
@@ -169,13 +174,13 @@
 
     drawChart('chart', labels, [
       main('Pressure', data.hourly.map(p => conv(p.p))),
-      dash('90th pct high', th.highP90, '--high'),
-      dash('10th pct low', th.lowP10, '--low'),
+      dash(`${ord(th.pct)} pct high`, th.high, '--high'),
+      dash(`${ord(100 - th.pct)} pct low`, th.low, '--low'),
     ], false);
     drawChart('chartChange', labels, [
       main('24h change', data.hourly.map(p => p.c == null ? null : conv(p.c))),
-      dash('90th pct rise', th.riseP90, '--high'),
-      dash('10th pct fall', th.fallP10, '--low'),
+      dash(`${ord(th.pct)} pct rise`, th.rise, '--high'),
+      dash(`${ord(100 - th.pct)} pct fall`, th.fall, '--low'),
     ], true);
   }
 

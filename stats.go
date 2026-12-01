@@ -62,17 +62,22 @@ func percentile(vals []float64, p float64) float64 {
 	return s[lo] + frac*(s[lo+1]-s[lo])
 }
 
+// linePercentile sets where the "unusual" lines are drawn: highs and rises
+// above this percentile, and lows and falls below 100 minus it.
+const linePercentile = 95
+
 // Thresholds are the historical percentile lines drawn on the chart.
 type Thresholds struct {
-	HighP90 float64 `json:"highP90"` // 90th percentile of daily highs: only 10% of days peak above this
-	LowP10  float64 `json:"lowP10"`  // 10th percentile of daily lows: only 10% of days bottom out below this
-	Days    int     `json:"days"`
-	From    string  `json:"from"`
-	To      string  `json:"to"`
+	Pct  float64 `json:"pct"`  // upper percentile used for every line, e.g. 95 (the lower one is 100-Pct)
+	High float64 `json:"high"` // Pct percentile of daily highs: only (100-Pct)% of days peak above this
+	Low  float64 `json:"low"`  // (100-Pct) percentile of daily lows: only (100-Pct)% of days bottom out below this
+	Days int     `json:"days"`
+	From string  `json:"from"`
+	To   string  `json:"to"`
 
 	// 24-hour change percentiles, over every hourly reading in the history.
-	RiseP90 float64 `json:"riseP90"` // only 10% of 24-hour changes rise more than this
-	FallP10 float64 `json:"fallP10"` // only 10% of 24-hour changes fall more than this (negative)
+	Rise    float64 `json:"rise"`    // only (100-Pct)% of 24-hour changes rise more than this
+	Fall    float64 `json:"fall"`    // only (100-Pct)% of 24-hour changes fall more than this (negative)
 	Changes int     `json:"changes"` // number of 24-hour changes the percentiles are based on
 }
 
@@ -106,16 +111,17 @@ func computeThresholds(days []DayRange, changes []Change) Thresholds {
 		lows[i] = d.Low
 	}
 	t := Thresholds{
-		HighP90: percentile(highs, 90),
-		LowP10:  percentile(lows, 10),
-		Days:    len(days),
+		Pct:  linePercentile,
+		High: percentile(highs, linePercentile),
+		Low:  percentile(lows, 100-linePercentile),
+		Days: len(days),
 	}
 	deltas := make([]float64, len(changes))
 	for i, c := range changes {
 		deltas[i] = c.Delta
 	}
-	t.RiseP90 = percentile(deltas, 90)
-	t.FallP10 = percentile(deltas, 10)
+	t.Rise = percentile(deltas, linePercentile)
+	t.Fall = percentile(deltas, 100-linePercentile)
 	t.Changes = len(deltas)
 	if len(days) > 0 {
 		t.From = days[0].Date

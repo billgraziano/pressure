@@ -112,8 +112,8 @@ func (s *store) refreshHistory(ctx context.Context) error {
 	s.mu.Lock()
 	s.thresholds, s.historyAt = th, time.Now()
 	s.mu.Unlock()
-	log.Printf("history: %d days %s..%s  P90 high=%.1f hPa  P10 low=%.1f hPa  24h change P90=%+.1f P10=%+.1f hPa",
-		th.Days, th.From, th.To, th.HighP90, th.LowP10, th.RiseP90, th.FallP10)
+	log.Printf("history: %d days %s..%s  P%.0f high=%.1f hPa  low=%.1f hPa  24h rise=%+.1f fall=%+.1f hPa",
+		th.Days, th.From, th.To, th.Pct, th.High, th.Low, th.Rise, th.Fall)
 	return nil
 }
 
