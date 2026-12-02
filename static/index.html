@@ -254,8 +254,7 @@
                    return parse(labels[i]).toLocaleDateString(undefined, { weekday: this.chart.width < 560 ? 'narrow' : 'short' });
                  } } },
           y: { grid: { color: ctx => signed && ctx.tick.value === 0 ? text : grid, lineWidth: ctx => signed && ctx.tick.value === 0 ? 1.5 : 1 },
-               ticks: { color: muted, callback: v => (signed && v > 0 ? '+' : '') + (unit === 'inHg' ? v.toFixed(2) : v.toFixed(0)) },
-               title: { display: true, text: unit, color: muted } },
+               ticks: { color: muted, callback: v => (signed && v > 0 ? '+' : '') + (unit === 'inHg' ? v.toFixed(2) : v.toFixed(0)) } },
         },
       },
     });
