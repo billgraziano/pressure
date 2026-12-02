@@ -245,12 +245,12 @@
         },
         scales: {
           // Faint lines at midnight; a solid line at "now" where the forecast starts.
-          x: { grid: { color: ctx => ctx.index === nowIdx ? text : labels[ctx.index]?.endsWith('T00:00') ? grid : 'transparent',
-                       lineWidth: ctx => ctx.index === nowIdx ? 1.5 : 1 },
+          x: { grid: { color: ctx => ctx.tick?.value === nowIdx ? grid : labels[ctx.index]?.endsWith('T00:00') ? grid : 'transparent',
+                       lineWidth: 1 },
                ticks: { color: muted, autoSkip: false, maxRotation: 0,
                  // 15 days of labels: use one-letter weekdays on narrow screens.
                  callback: function (v, i) {
-                   if (!labels[i].endsWith('T12:00')) return null;
+                   if (!labels[i].endsWith('T12:00')) return i === nowIdx ? '' : null; // '' keeps the "now" grid line
                    return parse(labels[i]).toLocaleDateString(undefined, { weekday: this.chart.width < 560 ? 'narrow' : 'short' });
                  } } },
           y: { grid: { color: ctx => signed && ctx.tick.value === 0 ? text : grid, lineWidth: ctx => signed && ctx.tick.value === 0 ? 1.5 : 1 },
