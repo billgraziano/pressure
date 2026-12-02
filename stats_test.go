@@ -42,3 +42,31 @@ func TestDailyRangesAndTrend(t *testing.T) {
 		t.Errorf("trend = %v %q, want 3 rising", change, label)
 	}
 }
+
+func TestBiggestChanges(t *testing.T) {
+	at := func(s string) time.Time { v, _ := time.Parse("2006-01-02T15:04", s); return v }
+	cs := []Change{
+		{at("2026-11-01T03:00"), 5},
+		{at("2026-11-01T09:00"), -12}, // 25 hours before the +14, so a separate event
+		{at("2026-11-02T10:00"), 14},
+		{at("2026-11-02T23:00"), 13}, // same event as the +14: skipped
+		{at("2026-11-03T10:00"), -2},
+		{at("2026-11-04T10:00"), 8},
+		{at("2026-11-05T10:00"), -9},
+		{at("2026-11-06T10:00"), 1},
+	}
+	got := biggestChanges(cs, 3)
+	want := []BigChange{
+		{"2026-11-02", "2026-11-02T10:00", 14},
+		{"2026-11-01", "2026-11-01T09:00", -12},
+		{"2026-11-05", "2026-11-05T10:00", -9},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d rows, want %d: %v", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("row %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}

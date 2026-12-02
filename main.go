@@ -88,6 +88,8 @@ type Snapshot struct {
 	TrendLabel   string      `json:"trendLabel"`
 	LinePct      float64     `json:"linePct"`              // percentile the lines are drawn at (linePercentile)
 	Thresholds   *Thresholds `json:"thresholds,omitempty"` // nil until the history has downloaded
+	BigChanges   []BigChange `json:"bigChanges"`           // largest 24-hour changes over the last BigDays days; empty until history loads
+	BigDays      int         `json:"bigDays"`
 	RecentAt     time.Time   `json:"recentUpdated"`
 	HistoryAt    time.Time   `json:"historyUpdated"`
 	Source       string      `json:"source"`
@@ -99,6 +101,7 @@ type store struct {
 	mu         sync.RWMutex
 	thresholds Thresholds
 	historyAt  time.Time
+	lately     []Reading // archive readings from the last bigChangeDays+1 days
 	recent     []Reading
 	forecast   []Reading
 	recentAt   time.Time
@@ -117,8 +120,15 @@ func (s *store) refreshHistory(ctx context.Context) error {
 		return errNoData
 	}
 	th := computeThresholds(days, changes24(rs))
+	var lately []Reading
+	keep := now.AddDate(0, 0, -bigChangeDays-1)
+	for _, r := range rs {
+		if r.Time.After(keep) {
+			lately = append(lately, r)
+		}
+	}
 	s.mu.Lock()
-	s.thresholds, s.historyAt = th, time.Now()
+	s.thresholds, s.historyAt, s.lately = th, time.Now(), lately
 	s.mu.Unlock()
 	log.Printf("history: %d days %s..%s  P%.0f high=%.1f hPa  low=%.1f hPa  24h rise=%+.1f fall=%+.1f hPa",
 		th.Days, th.From, th.To, th.Pct, th.High, th.Low, th.Rise, th.Fall)
@@ -203,6 +213,37 @@ func loop(ctx context.Context, name string, interval time.Duration, fn func(cont
 	}
 }
 
+// bigChangeDays is how far back the "biggest 24-hour changes" table looks.
+const bigChangeDays = 90
+
+// bigChanges finds the largest observed 24-hour changes over the last
+// bigChangeDays days. The archive lags a few days behind, so its readings are
+// combined with the recent observed hours (which win where both exist).
+// Callers must hold s.mu.
+func (s *store) bigChanges() []BigChange {
+	if len(s.recent) == 0 {
+		return nil
+	}
+	byTime := map[int64]Reading{}
+	for _, rs := range [][]Reading{s.lately, s.recent} {
+		for _, r := range rs {
+			byTime[r.Time.Unix()] = r
+		}
+	}
+	merged := make([]Reading, 0, len(byTime))
+	for _, r := range byTime {
+		merged = append(merged, r)
+	}
+	cutoff := s.recent[len(s.recent)-1].Time.AddDate(0, 0, -bigChangeDays)
+	var recent []Change
+	for _, c := range changes24(merged) {
+		if c.Time.After(cutoff) {
+			recent = append(recent, c)
+		}
+	}
+	return biggestChanges(recent, 5)
+}
+
 func (s *store) snapshot() (Snapshot, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -221,9 +262,11 @@ func (s *store) snapshot() (Snapshot, bool) {
 		LinePct:   linePercentile,
 		Source:    "Open-Meteo (open-meteo.com), sea-level pressure",
 	}
+	snap.BigDays = bigChangeDays
 	if !s.historyAt.IsZero() {
 		th := s.thresholds
 		snap.Thresholds = &th
+		snap.BigChanges = s.bigChanges()
 	}
 
 	// s.recent holds 8 days; show the last 7, using the extra day so each

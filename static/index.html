@@ -28,7 +28,9 @@
   .units button:first-child { border-radius: 6px 0 0 6px; }
   .units button:last-child { border-radius: 0 6px 6px 0; border-left: 0; }
   .units button[aria-pressed="true"] { background: var(--line); border-color: var(--line); color: #fff; }
-  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin: 16px 0; }
+  /* Desktop: three tiles in a row. Phones: just "Now" and the trend, side by side. */
+  .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 16px 0; }
+  @media (max-width: 600px) { .tiles { grid-template-columns: repeat(2, 1fr); } .tiles .desktop { display: none; } }
   .tile { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
   .tile .k { color: var(--muted); font-size: .8rem; text-transform: uppercase; letter-spacing: .04em; }
   .tile .v { font-size: 1.6rem; font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -79,14 +81,12 @@
       <div class="chart"><canvas id="chartChange" aria-label="Change in pressure from 24 hours earlier, hourly for the last 7 days and the 7-day forecast"></canvas></div>
     </section>
 
-    <section class="tiles">
-      <div class="tile"><div class="k">Now</div><div class="v" id="now"></div><div class="n" id="nowAt"></div></div>
-      <div class="tile"><div class="k">3-hour trend</div><div class="v" id="trend"></div><div class="n" id="trendN"></div></div>
-      <div class="tile"><div class="k"><span class="pHi"></span> pct high</div><div class="v hi" id="pHigh"></div><div class="n">daily highs</div></div>
-      <div class="tile"><div class="k"><span class="pLo"></span> pct low</div><div class="v lo" id="pLow"></div><div class="n">daily lows</div></div>
-      <div class="tile"><div class="k">24-hour change</div><div class="v" id="c24"></div><div class="n" id="c24N"></div></div>
-      <div class="tile"><div class="k"><span class="pHi"></span> pct 24h rise</div><div class="v hi" id="pRise"></div><div class="n">24-hour changes</div></div>
-      <div class="tile"><div class="k"><span class="pLo"></span> pct 24h fall</div><div class="v lo" id="pFall"></div><div class="n">24-hour changes</div></div>
+    <section class="card">
+      <h2>Biggest 24-hour changes, last <span id="bigDays">90</span> days</h2>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Date</th><th>24h<span class="wide"> change</span></th></tr></thead>
+        <tbody id="big"></tbody>
+      </table></div>
     </section>
 
     <section class="card">
@@ -103,6 +103,12 @@
         <thead><tr><th>Day</th><th>High</th><th>Low</th><th>Range</th><th>24h<span class="wide"> change</span></th></tr></thead>
         <tbody id="days"></tbody>
       </table></div>
+    </section>
+
+    <section class="tiles">
+      <div class="tile"><div class="k">Now</div><div class="v" id="now"></div><div class="n" id="nowAt"></div></div>
+      <div class="tile"><div class="k">3-hour trend</div><div class="v" id="trend"></div><div class="n" id="trendN"></div></div>
+      <div class="tile desktop"><div class="k">24-hour change</div><div class="v" id="c24"></div><div class="n" id="c24N"></div></div>
     </section>
 
     <footer>
@@ -144,8 +150,6 @@
     // values make every "beyond the line" comparison below false.
     const hasTh = !!data.thresholds;
     const th = data.thresholds || { pct: data.linePct, high: NaN, low: NaN, rise: NaN, fall: NaN };
-    const fmtT = v => hasTh ? fmt(v) : '—';
-    const fmtTS = v => hasTh ? fmtS(v) : '—';
     $('place').textContent = data.place;
     $('now').textContent = fmtU(data.current.p);
     $('nowAt').textContent = `${dayName(data.current.t)} ${timeName(data.current.t)}`;
@@ -153,17 +157,11 @@
     $('trend').textContent = `${arrow} ${data.trendLabel}`;
     $('trendN').textContent = `${data.trend3h >= 0 ? '+' : ''}${unit === 'inHg' ? (data.trend3h * HPA_TO_INHG).toFixed(3) : data.trend3h.toFixed(1)} ${unit}`;
     const tail = Math.round(100 - th.pct); // % of history beyond each line
-    document.querySelectorAll('.pHi').forEach(el => el.textContent = ord(th.pct));
-    document.querySelectorAll('.pLo').forEach(el => el.textContent = ord(100 - th.pct));
-    $('pHigh').textContent = fmtT(th.high);
-    $('pLow').textContent = fmtT(th.low);
     const c24 = data.change24;
     $('c24').textContent = c24 == null ? '—' : `${fmtS(c24)} ${unit}`;
     $('c24').className = 'v' + (c24 == null ? '' : c24 >= th.rise ? ' hi' : c24 <= th.fall ? ' lo' : '');
     $('c24N').textContent = c24 == null ? 'not enough data' : !hasTh ? 'percentiles loading…' :
       (c24 >= th.rise ? 'unusually fast rise' : c24 <= th.fall ? 'unusually fast fall' : `within the normal ${100 - 2 * tail}%`);
-    $('pRise').textContent = fmtTS(th.rise);
-    $('pFall').textContent = fmtTS(th.fall);
     $('basis').textContent = !hasTh ? 'Percentile lines will appear once the 2-year pressure history finishes downloading.' :
       `Percentile lines are based on ${th.days} days of history (${dayName(th.from)} – ${dayName(th.to)}). ` +
       `Only ${tail}% of days had a high above the red line or a low below the purple line. ` +
@@ -185,6 +183,14 @@
     }).join('');
     $('fcDays').innerHTML = rows(data.forecastDays || []) || '<tr><td colspan="5">No forecast available.</td></tr>';
     $('days').innerHTML = rows(data.days.slice().reverse());
+
+    // Biggest 24-hour changes: one row per day, colored when beyond the percentile lines.
+    $('bigDays').textContent = data.bigDays;
+    $('big').innerHTML = !hasTh ? '<tr><td colspan="2">Loading history…</td></tr>' :
+      (data.bigChanges || []).map(b => {
+        const cc = b.change >= th.rise ? ' class="hi"' : b.change <= th.fall ? ' class="lo"' : '';
+        return `<tr><td>${tableDay(b.date)}</td><td${cc}>${fmtS(b.change)}</td></tr>`;
+      }).join('') || '<tr><td colspan="2">No data.</td></tr>';
 
     drawCharts();
   }

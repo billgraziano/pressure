@@ -103,6 +103,43 @@ func changes24(rs []Reading) []Change {
 	return out
 }
 
+// BigChange is one of the largest 24-hour changes.
+type BigChange struct {
+	Date   string  `json:"date"`   // YYYY-MM-DD
+	Time   string  `json:"time"`   // local time of the reading, YYYY-MM-DDTHH:MM
+	Change float64 `json:"change"` // hPa; positive = rising
+}
+
+// biggestChanges returns the n largest 24-hour changes (rises or falls, by
+// size). A weather system moves the 24-hour change for many hours in a row,
+// so a change within 24 hours of one already picked is skipped: each row is
+// a separate event. The result is largest first.
+func biggestChanges(changes []Change, n int) []BigChange {
+	cs := append([]Change(nil), changes...)
+	sort.SliceStable(cs, func(i, j int) bool { return math.Abs(cs[i].Delta) > math.Abs(cs[j].Delta) })
+	var picked []Change
+	for _, c := range cs {
+		if len(picked) == n {
+			break
+		}
+		near := false
+		for _, p := range picked {
+			if d := c.Time.Sub(p.Time); d < 24*time.Hour && d > -24*time.Hour {
+				near = true
+				break
+			}
+		}
+		if !near {
+			picked = append(picked, c)
+		}
+	}
+	out := make([]BigChange, len(picked))
+	for i, c := range picked {
+		out[i] = BigChange{Date: c.Time.Format("2006-01-02"), Time: c.Time.Format("2006-01-02T15:04"), Change: c.Delta}
+	}
+	return out
+}
+
 func computeThresholds(days []DayRange, changes []Change) Thresholds {
 	highs := make([]float64, len(days))
 	lows := make([]float64, len(days))
